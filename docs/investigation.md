@@ -393,6 +393,37 @@ With that change, the `systemd-cat` launch mapped the main window in 14 seconds 
 On Omarchy, Spark's embedded Electron runtime also passes socket checks through the launcher with the existing Wine prefix and Bubblewrap mounts.
 Piped output still produces `EBADF` on that host, both before and after this change.
 
+## Core crash while the environment changes
+
+With Spark 3.34.0.142144 and Wine 11.23, the core crashed intermittently 5 to 12 seconds after launch.
+The crash happened in both modes. In native mode the worker exited with code 5, and 4 of 6 launches crashed on 2026-12-19.
+Wine reported `Unhandled page fault on read access to FFFFFFFFFFFFFFFF` in `ucrtbase+0x74860`, which is `strlen`.
+
+A minidump from `winedbg --minidump` gave this stack:
+
+```
+ucrtbase+0x74860       strlen
+Foundation+0x32cff8
+Foundation+0x21570e    NSString(cString:encoding:)
+Foundation+0x21fe8d    String(cString:encoding:)
+Foundation+0x277c6f    ProcessInfo.environment getter
+SparkCoreAddon+0x1dd4c7
+```
+
+The getter reads `*__p__environ()` once, then calls `String(cString:)` on each entry until it reaches NULL. It takes no lock.
+The faulting entry held heap data rather than a pointer, so another thread had freed the array.
+Wine's CRT `env_set` grows the array with `realloc` when it adds a variable, and it replaces existing variables in place.
+
+A relay trace of `_putenv`, `_putenv_s`, `_wputenv` and `_wputenv_s` found two writers during startup:
+
+- `SmartMailCore!magickInit` sets `MAGICK_CODER_MODULE_PATH` with `_putenv_s` once.
+  It first calls `GetEnvironmentVariableW` and returns if the variable exists.
+- Wine's `wined3d.dll`, loaded through `dxcore.dll`, calls `_putenv` for `VKD3D_DEBUG` and `VKD3D_SHADER_DEBUG` when they are unset.
+
+Fix: `run-spark.sh` sets all three variables before Wine starts.
+`MAGICK_CODER_MODULE_PATH` gets the SparkCore bundle directory, the value `magickInit` computes. The VKD3D variables get `none`, which matches `WINEDEBUG=-all`.
+After the change, the relay trace showed no environment writes, while Foundation still read `environ` 386 times.
+
 ## Open observations
 
 These conditions were seen during a 3.30.12 install on Omarchy 4.0.3 with

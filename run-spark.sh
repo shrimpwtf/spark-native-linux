@@ -94,6 +94,19 @@ if [ -f "$foundation" ]; then
   fi
 fi
 
+# Foundation's ProcessInfo.environment walks the CRT environ array without a
+# lock. Adding a variable on another thread makes the CRT realloc that array,
+# and the core then crashes in strlen. Two startup paths add variables, and
+# both skip the write when the variable already exists, so set them here:
+#   SmartMailCore's ImageMagick setup adds MAGICK_CODER_MODULE_PATH (the value
+#   it would compute), and Wine's wined3d adds VKD3D_DEBUG and VKD3D_SHADER_DEBUG
+#   ("none" matches the default WINEDEBUG=-all).
+if [ -z "${MAGICK_CODER_MODULE_PATH:-}" ]; then
+  bundle=$(dirname "$foundation")
+  export MAGICK_CODER_MODULE_PATH="Z:${bundle//\//\\}"
+fi
+export VKD3D_DEBUG=${VKD3D_DEBUG:-none} VKD3D_SHADER_DEBUG=${VKD3D_SHADER_DEBUG:-none}
+
 mkdir -p "$tmp_dir" "$home_overlay" "$prefix"
 
 # GNOME Shell starts applications with stdout and stderr connected to the

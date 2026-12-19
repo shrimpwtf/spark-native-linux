@@ -286,6 +286,32 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(values[0], str(root / 'prefix'))
             self.assertIn('powershell.exe,pwsh.exe=d', values[1])
 
+    def test_presets_variables_that_spark_and_wine_would_add_at_runtime(self):
+        # Adding these at runtime races a concurrent read of the CRT environment.
+        names = ['MAGICK_CODER_MODULE_PATH', 'VKD3D_DEBUG', 'VKD3D_SHADER_DEBUG']
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.make_root(temporary)
+            fake_wine = root / 'fake-wine'
+            result_file = root / 'wine-environment'
+            fake_wine.write_text('#!/bin/sh\nprintf "%s\\n" '
+                                 + ' '.join(f'"${n}"' for n in names) + ' > "$RESULT_FILE"\n')
+            fake_wine.chmod(0o755)
+            environment = dict(os.environ, RESULT_FILE=str(result_file), SPARK_CONTAINER='0',
+                               SPARK_NOTIFY='0', SPARK_ROOT=str(root), SPARK_WINE=str(fake_wine))
+            for name in names:
+                environment.pop(name, None)
+            bundle = next(root.glob('app/**/Foundation.dll')).parent
+
+            subprocess.run([ROOT / 'run-spark.sh'], env=environment,
+                           check=True, capture_output=True)
+            self.assertEqual(result_file.read_text().splitlines(),
+                             ['Z:' + str(bundle).replace('/', '\\'), 'none', 'none'])
+
+            custom = dict(zip(names, ['C:\\custom', 'warn', 'err']))
+            subprocess.run([ROOT / 'run-spark.sh'], env=dict(environment, **custom),
+                           check=True, capture_output=True)
+            self.assertEqual(result_file.read_text().splitlines(), list(custom.values()))
+
     def test_launcher_rejects_an_unpatched_foundation(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = self.make_root(temporary)
